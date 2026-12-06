@@ -119,28 +119,34 @@ function setExplode(v) {
   document.getElementById('btn-assembled').classList.toggle('active', v === 0);
   document.getElementById('btn-exploded').classList.toggle('active', v === 1);
   for (const p of partMeshes) {
-    p.mesh.position.copy(p.home).addScaledVector(p.dir, v * modelRadius * 0.85);
+    // Move each part away from the assembly centroid in proportion to its
+    // own offset (stacked parts fan out along the stack), plus a small
+    // uniform push so near-center parts separate too.
+    const off = p.delta.clone().multiplyScalar(v * 1.9);
+    if (p.delta.lengthSq() > 1e-6) {
+      off.addScaledVector(p.delta.clone().normalize(), v * modelRadius * 0.10);
+    }
+    p.mesh.position.copy(p.home).add(off);
   }
 }
 
 function buildParts(root) {
   partMeshes = [];
-  const box = new THREE.Box3().setFromObject(root);
-  const center = box.getCenter(new THREE.Vector3());
   const meshes = [];
   root.traverse(o => { if (o.isMesh) meshes.push(o); });
+  // Explode around the average of the part centers, so a big part
+  // (like a watch band) can't drag the center away from the assembly.
+  const centers = meshes.map(mesh =>
+    new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3()));
+  const centroid = new THREE.Vector3();
+  centers.forEach(c => centroid.add(c));
+  if (centers.length) centroid.divideScalar(centers.length);
   meshes.forEach((mesh, i) => {
     mesh.material = Array.isArray(mesh.material)
       ? mesh.material.map(m => m.clone()) : mesh.material.clone();
-    const mb = new THREE.Box3().setFromObject(mesh);
-    const mc = mb.getCenter(new THREE.Vector3());
-    let dir = mc.clone().sub(center);
-    if (dir.length() < modelRadius * 0.05) {
-      dir = new THREE.Vector3(0, 0, (i % 2 ? 1 : -1) * 0.4);
-    }
-    dir.normalize();
+    const delta = centers[i].clone().sub(centroid);
     partMeshes.push({ mesh, name: mesh.name || mesh.geometry.name || ('Part ' + (i + 1)),
-                      home: mesh.position.clone(), dir });
+                      home: mesh.position.clone(), delta });
   });
   const list = document.getElementById('parts');
   list.innerHTML = '';
