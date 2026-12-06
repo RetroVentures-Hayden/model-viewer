@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Model Viewer — Wrist Radar &amp; Uploads</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#101014; color:#e8e8ec; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:#17171d; border-bottom:1px solid #2a2a33; }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  button, select { background:#23232c; color:#e8e8ec; border:1px solid #3a3a46; border-radius:8px; padding:7px 10px; font-size:14px; cursor:pointer; }
+  button.active { background:#ff6a00; border-color:#ff6a00; color:#fff; }
+  #layout { display:flex; height: calc(100vh - 53px); }
+  #side { width:250px; min-width:200px; overflow-y:auto; padding:10px; background:#141419; border-right:1px solid #2a2a33; }
+  #side h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:#9a9aa6; margin:12px 0 6px; }
+  .model-item, .part-item { display:flex; align-items:center; gap:7px; padding:6px 7px; border-radius:7px; cursor:pointer; font-size:14px; }
+  .model-item:hover, .part-item:hover { background:#1e1e26; }
+  .model-item.current { background:#2b2b36; }
+  .part-item.selected { background:#3a2a1a; outline:1px solid #ff6a00; }
+  .part-item span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .part-item input { accent-color:#ff6a00; }
+  #view { flex:1; position:relative; }
+  #canvas-wrap { position:absolute; inset:0; }
+  #controls { position:absolute; left:0; right:0; bottom:0; padding:10px 12px; background:rgba(16,16,20,.88); display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  #controls label { font-size:13px; color:#c9c9d2; }
+  input[type=range] { flex:1; min-width:120px; accent-color:#ff6a00; }
+  #status { position:absolute; top:8px; left:10px; font-size:13px; color:#bdbdc8; text-shadow:0 1px 3px #000; }
+  #drop { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:rgba(255,106,0,.15); border:2px dashed #ff6a00; font-size:20px; z-index:5; }
+  @media (max-width: 700px) { #side { width:170px; min-width:150px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔧 Model Viewer</h1>
+  <button id="upload-btn">⬆ Upload model</button>
+  <input type="file" id="file" accept=".glb,.gltf,.stl,.obj" style="display:none">
+  <span style="font-size:13px;color:#9a9aa6">.glb / .gltf / .stl / .obj — drag &amp; drop works too</span>
+</header>
+<div id="layout">
+  <div id="side">
+    <h2>Models on the server</h2>
+    <div id="models"></div>
+    <h2>Parts (tap to highlight)</h2>
+    <div id="parts"></div>
+  </div>
+  <div id="view">
+    <div id="canvas-wrap"></div>
+    <div id="status">Loading…</div>
+    <div id="drop">Drop a model file to upload it</div>
+    <div id="controls">
+      <button id="btn-assembled">Assembled</button>
+      <button id="btn-exploded">Exploded</button>
+      <label for="explode">Parts spread</label>
+      <input type="range" id="explode" min="0" max="100" value="0">
+      <button id="btn-spin">⟳ Auto-rotate</button>
+      <button id="btn-reset">Reset view</button>
+    </div>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+
+const wrap = document.getElementById('canvas-wrap');
+const statusEl = document.getElementById('status');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101014);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+wrap.appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334, 1.1));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(60, 80, 120); scene.add(key);
+const rim = new THREE.DirectionalLight(0x88aaff, 0.9); rim.position.set(-80, -40, -90); scene.add(rim);
+const grid = new THREE.GridHelper(400, 40, 0x33333d, 0x232329); grid.rotation.x = 0; scene.add(grid);
+
+let current = null;      // THREE.Group of the loaded model
+let partMeshes = [];     // [{mesh, name, home:Vector3, dir:Vector3}]
+let explodeVal = 0;
+let modelRadius = 50;
+
+function resize() {
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+function frameModel(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const center = box.getCenter(new THREE.Vector3());
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  modelRadius = sphere.radius;
+  controls.target.copy(center);
+  camera.position.copy(center).add(new THREE.Vector3(
+    sphere.radius * 1.4, sphere.radius * 0.9, sphere.radius * 1.9));
+  camera.near = sphere.radius / 100; camera.far = sphere.radius * 100;
+  camera.updateProjectionMatrix();
+  grid.position.y = box.min.y - 0.01;
+  return center;
+}
+
+function setExplode(v) {
+  explodeVal = v;
+  document.getElementById('explode').value = Math.round(v * 100);
+  document.getElementById('btn-assembled').classList.toggle('active', v === 0);
+  document.getElementById('btn-exploded').classList.toggle('active', v === 1);
+  for (const p of partMeshes) {
+    p.mesh.position.copy(p.home).addScaledVector(p.dir, v * modelRadius * 0.85);
+  }
+}
+
+function buildParts(root) {
+  partMeshes = [];
+  const box = new THREE.Box3().setFromObject(root);
+  const center = box.getCenter(new THREE.Vector3());
+  const meshes = [];
+  root.traverse(o => { if (o.isMesh) meshes.push(o); });
+  meshes.forEach((mesh, i) => {
+    mesh.material = Array.isArray(mesh.material)
+      ? mesh.material.map(m => m.clone()) : mesh.material.clone();
+    const mb = new THREE.Box3().setFromObject(mesh);
+    const mc = mb.getCenter(new THREE.Vector3());
+    let dir = mc.clone().sub(center);
+    if (dir.length() < modelRadius * 0.05) {
+      dir = new THREE.Vector3(0, 0, (i % 2 ? 1 : -1) * 0.4);
+    }
+    dir.normalize();
+    partMeshes.push({ mesh, name: mesh.name || mesh.geometry.name || ('Part ' + (i + 1)),
+                      home: mesh.position.clone(), dir });
+  });
+  const list = document.getElementById('parts');
+  list.innerHTML = '';
+  partMeshes.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'part-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = true;
+    cb.addEventListener('click', e => e.stopPropagation());
+    cb.addEventListener('change', () => { p.mesh.visible = cb.checked; });
+    const label = document.createElement('span');
+    label.textContent = p.name.replace(/_/g, ' ');
+    row.append(cb, label);
+    row.addEventListener('click', () => selectPart(i));
+    list.appendChild(row);
+  });
+}
+
+let selected = -1;
+function selectPart(i) {
+  document.querySelectorAll('.part-item').forEach((el, j) =>
+    el.classList.toggle('selected', j === i));
+  partMeshes.forEach((p, j) => {
+    const mats = Array.isArray(p.mesh.material) ? p.mesh.material : [p.mesh.material];
+    mats.forEach(m => { if (m.emissive) m.emissive.setHex(j === i ? 0x663300 : 0x000000); });
+  });
+  selected = i;
+}
+
+function showModel(obj, label) {
+  if (current) { scene.remove(current); }
+  current = obj;
+  scene.add(obj);
+  frameModel(obj);
+  buildParts(obj);
+  setExplode(0);
+  statusEl.textContent = label;
+}
+
+async function loadFromUrl(url, label) {
+  statusEl.textContent = 'Loading ' + label + '…';
+  const ext = url.split('.').pop().toLowerCase();
+  try {
+    if (ext === 'glb' || ext === 'gltf') {
+      const gltf = await new GLTFLoader().loadAsync(url);
+      showModel(gltf.scene, label);
+    } else if (ext === 'stl') {
+      const geo = await new STLLoader().loadAsync(url);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial(
+        { color: 0xb8bcc4, metalness: 0.25, roughness: 0.55 }));
+      mesh.name = label;
+      const g = new THREE.Group(); g.add(mesh); showModel(g, label);
+    } else if (ext === 'obj') {
+      const obj = await new OBJLoader().loadAsync(url);
+      obj.traverse(o => { if (o.isMesh) o.material =
+        new THREE.MeshStandardMaterial({ color: 0xb8bcc4, metalness: 0.25, roughness: 0.55 }); });
+      showModel(obj, label);
+    }
+  } catch (e) {
+    statusEl.textContent = 'Could not load ' + label + ': ' + e.message;
+  }
+}
+
+async function refreshModelList(selectName) {
+  const res = await fetch('/api/models');
+  const items = await res.json();
+  const list = document.getElementById('models');
+  list.innerHTML = '';
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'model-item' + (it.name === selectName ? ' current' : '');
+    row.textContent = '📦 ' + it.name;
+    row.title = (it.size / 1024).toFixed(1) + ' KB';
+    row.addEventListener('click', () => {
+      refreshModelList(it.name);
+      loadFromUrl('/models/' + encodeURIComponent(it.name), it.name);
+    });
+    list.appendChild(row);
+  });
+  return items;
+}
+
+async function uploadFile(file) {
+  statusEl.textContent = 'Uploading ' + file.name + '…';
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    headers: { 'X-Filename': encodeURIComponent(file.name) },
+    body: file
+  });
+  const data = await res.json();
+  if (!res.ok) { statusEl.textContent = 'Upload failed: ' + (data.error || res.status); return; }
+  await refreshModelList(data.name);
+  loadFromUrl('/models/' + encodeURIComponent(data.name), data.name);
+}
+
+const fileInput = document.getElementById('file');
+document.getElementById('upload-btn').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) uploadFile(fileInput.files[0]); });
+const drop = document.getElementById('drop');
+addEventListener('dragover', e => { e.preventDefault(); drop.style.display = 'flex'; });
+addEventListener('dragleave', e => { if (!e.relatedTarget) drop.style.display = 'none'; });
+addEventListener('drop', e => {
+  e.preventDefault(); drop.style.display = 'none';
+  if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]);
+});
+
+document.getElementById('explode').addEventListener('input', e =>
+  setExplode(e.target.value / 100));
+document.getElementById('btn-assembled').addEventListener('click', () => setExplode(0));
+document.getElementById('btn-exploded').addEventListener('click', () => setExplode(1));
+const spinBtn = document.getElementById('btn-spin');
+spinBtn.addEventListener('click', () => {
+  controls.autoRotate = !controls.autoRotate;
+  spinBtn.classList.toggle('active', controls.autoRotate);
+});
+document.getElementById('btn-reset').addEventListener('click', () => {
+  if (current) frameModel(current);
+});
+
+(async () => {
+  const items = await refreshModelList('wrist-radar-pod.glb');
+  if (items.length) {
+    const first = items.find(i => i.name === 'wrist-radar-pod.glb') || items[0];
+    loadFromUrl('/models/' + encodeURIComponent(first.name), first.name);
+  } else {
+    statusEl.textContent = 'No models yet — upload one.';
+  }
+})();
+
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

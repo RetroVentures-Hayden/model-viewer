@@ -1,0 +1,26 @@
+services:
+  model-viewer:
+    image: python:3-slim
+    container_name: model-viewer
+    working_dir: /app
+    command: python server.py
+    ports:
+      - "8093:8093"
+    volumes:
+      - ./:/app
+    restart: unless-stopped
+x-casaos:
+  hostname: ""
+  icon: https://raw.githubusercontent.com/RetroVentures-Hayden/model-viewer/main/logo.png
+  id: com.hayhayman219.modelviewer
+  index: /
+  main: model-viewer
+  port_map: "8093"
+  scheme: http
+  title:
+    custom: Model Viewer
+  description:
+    en_us: "Self-hosted 3D model viewer for ZimaOS - upload GLB, GLTF, STL and OBJ models, orbit them in the browser, explode assemblies into their parts, and inspect every component by name."
+  tagline:
+    en_us: "Upload, orbit, and explode 3D models - right on your server."
+  version: "1.0.0"
