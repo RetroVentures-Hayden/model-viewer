@@ -6,6 +6,8 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/retroventures_hayden)
 
+📸 Instagram: [@triple_dino07](https://www.instagram.com/p/DhBb_LlCfa2/)
+
 **Self-hosted 3D model viewer for ZimaOS** — upload GLB, GLTF, STL and OBJ models to your own server, orbit them in the browser, explode assemblies into their parts, and inspect every component by name.
 
 Built for browsing the [Wrist Radar](https://github.com/RetroVentures-Hayden) build's parts, but it works with any model you throw at it. Models live in the companion (private) repo: **3d-models**.
